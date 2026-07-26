@@ -192,6 +192,14 @@ Completed on 2026-07-17:
   Boolean answer agrees with `Semantics.Satisfies`.  The `choose`-based
   `checkMSO2` remains as the proof-facing variant for math-side
   decomposition inputs.
+- The executable/proof boundary is closed explicitly at both decomposition
+  layers.  `IsDecompFor` supplies the ordinary decomposition axioms;
+  `DecompTree.normalize` certifies the exact computed `normalizeCode` tree
+  (`normalize_tree = rfl`); and `incidenceTree_isDecompFor` supplies the
+  certificate used by `checkMSO2Exec_eq_true_iff`.  Thus correctness is not
+  based on an unrelated proof-only normalizer.  What remains optional future
+  work is a runtime decision procedure that checks `IsDecompFor` and
+  `HasWidth` on raw input before running the checker.
 - Combined pipeline cost (`GraphMSO/Executable/pipelineCost.lean`):
   `checkMSO2ExecCosted` charges every stage of the pipeline — vertex and
   dart enumeration, the incidence walk, normalization (one operation per

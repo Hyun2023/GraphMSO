@@ -4,6 +4,14 @@ This document explains the executable part of the Phase 7 development.  It is
 intended as a guide to the code rather than a replacement for the mathematical
 proofs in the Lean files.
 
+> **Status update (2026-07-27).**  The first version of this guide described
+> only the core checker available on 2026-07-14.  The later executable
+> normalization, greedy coloring, incidence-decomposition, and MSO2 front end
+> are now complete.  The core material below remains valid, while the scope,
+> refinement table, public entry points, correctness chain, and limitations
+> have been updated accordingly.  See also the more detailed
+> [`PHASE7_EXECUTABLE_MODEL_CHECKING_EXPANDED.md`](PHASE7_EXECUTABLE_MODEL_CHECKING_EXPANDED.md).
+
 The implementation takes:
 
 - a finite Boolean presentation of a `tau_P` graph,
@@ -15,26 +23,52 @@ and computes a `Bool`.  For closed formulas and certified inputs,
 `checkColored_eq_true_iff` proves that this Boolean answer is `true` exactly
 when the original graph satisfies the formula.
 
-The full project build and the four maintained `#guard` examples were verified
-on 2026-07-14.
+The full project now also exposes `checkMSO2Exec`, which accepts an ordinary
+rose-tree decomposition, constructs the incidence decomposition, normalizes it,
+computes a width-sized coloring, and invokes the same certified core checker.
 
 ## 1. Scope
 
-Phase 7 implements MSO1 model checking once a suitable nice decomposition is
-already available.  It does not currently:
+Phase 7 has two executable entry layers:
 
-- convert an arbitrary tree decomposition into a nice one,
-- construct a width-sized bag coloring automatically,
-- assemble the end-to-end executable MSO2 checker using the existing
-  incidence-graph reduction, or
-- prove that the actual Lean VM runtime is `3 * n + 2`.
+- the MSO1 core (`checkCode`, `checkColored`, and `checkFin`) for an
+  empty-rooted constructor-coded nice decomposition; and
+- the full MSO2 front end (`checkMSO2Exec`) for a graph together with an
+  ordinary rose-tree decomposition.
 
-The first omission is deliberate.  Nice normalization will be needed later
-when the decomposition of an incidence graph is passed to this checker.
+The second layer performs the incidence extension, arbitrary-to-nice
+normalization, and width-sized greedy bag coloring by computation.  Its
+correctness theorem assumes that the input rose tree satisfies
+`t.IsDecompFor G`, has the claimed width, and that the formula is closed.
+Those hypotheses are mathematical certificates; the current function does not
+yet validate them at runtime.  This missing self-validating front end is
+different from a soundness gap: correctness for every certified input is
+proved end to end.
+
+The abstract cost theorems count specified primitive operations.  They are not
+claims about the number of Lean VM or kernel reduction steps.
 
 ## 2. Thirty-second overview
 
-The computational path is:
+The full MSO2 front end is:
+
+```text
+graph G + rose tree t
+        |
+        | incidenceTree
+        v
+rose-tree decomposition of I(G)
+        |
+        | normalizeCode + greedyColoring
+        v
+nice constructor code + width-sized coloring
+        |
+        | checkCode on phi.toIncidence
+        v
+       Bool
+```
+
+The unchanged MSO1 core at the end of that path is:
 
 ```text
 Boolean graph X                 graph formula theta
@@ -113,10 +147,25 @@ Instead, each new executable object has a map back to the old object.
 | `ExecTreeAutomaton` | `TreeAutomaton` | `ExecTreeAutomaton.toTreeAutomaton` |
 | direct `encode` | `orderedEncode` | `encode_map_decode` |
 | Boolean tree acceptance | tree semantics | `checkTree_eq_true_iff` |
+| raw `DecompTree` validity | decomposition axioms | `IsDecompFor` |
+| `normalizeCode` | certified nice decomposition | `DecompTree.normalize`, `normalize_tree` |
+| executable incidence tree | incidence decomposition validity | `incidenceTree_isDecompFor` |
+| greedy coloring | normalized-code bag coloring | `normalizeCode_greedyColoring_isBagColoring` |
+| `checkMSO2Exec` | graph MSO2 semantics | `checkMSO2Exec_eq_true_iff` |
 
 This is the main architectural idea.  Computation is performed in the left
 column, while correctness is inherited from the established theory in the
-right column.
+right column.  In particular, `DecompTree.normalize` does not certify a
+different, choice-dependent proof normalizer.  It attaches decomposition
+axioms to the exact executable result `normalizeCode`, and `normalize_tree`
+states
+
+```lean
+(t.normalize h).tree = t.normalizeCode
+```
+
+by `rfl`.  This definitional equality is the normalization bridge used by the
+end-to-end correctness proof.
 
 ## 5. Public entry points
 
@@ -181,6 +230,31 @@ as a globally injective coloring.  This removes the coloring argument, but it
 uses `n + 1` colors.  It is therefore a convenience interface, not the
 treewidth-parameterized interface used in the fixed-width statement.
 
+### 5.4 `checkMSO2Exec`
+
+[`GraphMSO/Executable/incidence.lean`](../GraphMSO/Executable/incidence.lean)
+provides the fully computable front end:
+
+```lean
+def checkMSO2Exec (G : SimpleGraph V) [DecidableRel G.Adj]
+    (t : DecompTree V) (omega : Nat) (phi : Formula) : Bool
+```
+
+It computes `incidenceTree G t`, applies `normalizeCode`, computes
+`greedyColoring`, translates `phi` to the colored incidence structure, and
+calls `checkCode`.  The companion theorem is:
+
+```lean
+theorem checkMSO2Exec_eq_true_iff
+    (hvalid : t.IsDecompFor G) (hw : t.HasWidth omega)
+    (hclosed : phi.Closed) :
+    checkMSO2Exec G t omega phi = true ↔ Semantics.Satisfies G phi
+```
+
+This theorem is the public end-to-end validity result for the executable
+algorithm.  It is conditional on a valid input decomposition and claimed width;
+the computation currently does not check those two conditions itself.
+
 ## 6. Module map
 
 The umbrella module is
@@ -199,8 +273,20 @@ The umbrella module is
 | [`encodingCorrect.lean`](../GraphMSO/Executable/encodingCorrect.lean) | Encoding refinement | `decode_encodeLetter_eq`, `encode_map_decode` |
 | [`translation.lean`](../GraphMSO/Executable/translation.lean) | Executable Courcelle translation | `translate`, `legalTranslate` |
 | [`modelCheck.lean`](../GraphMSO/Executable/modelCheck.lean) | End-to-end checker | `checkCode`, `checkColored`, `checkFin` |
+| [`incidence.lean`](../GraphMSO/Executable/incidence.lean) | Full MSO2 front end | `checkMSO2Exec`, `checkMSO2Exec_eq_true_iff` |
 | [`cost.lean`](../GraphMSO/Executable/cost.lean) | Qualified abstract cost | `checkCodeCosted_cost` |
-| [`examples.lean`](../GraphMSO/Executable/examples.lean) | Build-time smoke tests | four `#guard` commands |
+| [`pipelineCost.lean`](../GraphMSO/Executable/pipelineCost.lean) | Full-pipeline abstract cost | `checkMSO2ExecCosted_cost`, `checkMSO2ExecCosted_cost_le` |
+| [`examples.lean`](../GraphMSO/Executable/examples.lean) | Build-time smoke tests | twelve `#guard` commands |
+
+The executable decomposition front end is implemented in four additional
+modules:
+
+| Module | Main role | Important declarations |
+|---|---|---|
+| [`execDecomp.lean`](../GraphMSO/Decomp/execDecomp.lean) | Rose-tree data and validity certificate | `DecompTree`, `IsDecompFor`, `HasWidth` |
+| [`execNormalization.lean`](../GraphMSO/Decomp/execNormalization.lean) | Computable nice normalization and its proof bridge | `normalizeCode`, `normalize`, `normalize_tree` |
+| [`execColoring.lean`](../GraphMSO/Decomp/execColoring.lean) | Computable width-sized coloring | `greedyColoring`, `normalizeCode_greedyColoring_isBagColoring` |
+| [`execIncidence.lean`](../GraphMSO/Decomp/execIncidence.lean) | Computable incidence decomposition | `incidenceTree`, `incidenceTree_isDecompFor`, `incidenceTree_hasWidth` |
 
 ## 7. Boolean graph and sigma-letter representations
 
@@ -554,6 +640,31 @@ the public theorem `checkColored_eq_true_iff`.
 For `Fin n` vertices, `checkFin_eq_true_iff` derives the coloring obligation
 from injectivity of `Fin.castSucc`.
 
+For the full graph-MSO2 entry point, let `hvalid : t.IsDecompFor G` and
+`hw : t.HasWidth omega`.  The proof constructs a certified incidence
+decomposition and then follows this chain:
+
+```text
+checkMSO2Exec G t omega phi = true
+
+  iff  checkColored on
+       (incidenceTree G t).normalize hI is true
+       [normalize_tree is rfl: the certified tree is exactly normalizeCode]
+
+  iff  the executable incidence structure satisfies phi.toIncidence
+       [checkColored_eq_true_iff, using the proved greedy-color certificate]
+
+  iff  G satisfies phi
+       [incidenceTauGraphExec_toMath, satisfies_toIncidence_iff]
+```
+
+Here `hI` is obtained from `incidenceTree_isDecompFor G hvalid`, and the
+required width and coloring facts come from `incidenceTree_hasWidth` and
+`normalizeCode_greedyColoring_isBagColoring`.  This composition is the proof
+of `checkMSO2Exec_eq_true_iff`; therefore the executable decomposition data
+and the proof-facing inductive decomposition are connected inside the public
+end-to-end theorem, not merely by an unused auxiliary lemma.
+
 ## 13. Qualified cost model
 
 [`cost.lean`](../GraphMSO/Executable/cost.lean) uses the existing `Costed`
@@ -588,7 +699,7 @@ does not separately charge:
 - the element-by-element `finsetAny` work within the charged final acceptance
   test.
 
-The following are wholly uncharged:
+For the core checker, the following are wholly uncharged:
 
 - graph-to-tree formula translation and formula compilation;
 - construction of the dummy-track relabeling;
@@ -598,18 +709,22 @@ The following are wholly uncharged:
 Therefore this theorem does not claim that the complete Lean evaluator runs in
 `3 * n + 2` machine steps, nor does it bound compiler state growth.
 
+[`pipelineCost.lean`](../GraphMSO/Executable/pipelineCost.lean) separately
+instruments the full `checkMSO2Exec` pipeline.  It charges vertex and dart
+enumeration, incidence-tree construction, normalization, greedy coloring, and
+the core pass.  `checkMSO2ExecCosted_value` proves that this instrumented
+version computes the same Boolean, while `checkMSO2ExecCosted_cost` and
+`checkMSO2ExecCosted_cost_le` give its exact abstract stage sum and a closed
+upper bound.  These remain abstract operation counts; formula translation,
+automaton compilation, and actual VM costs are not included.
+
 ## 14. Examples and verification
 
-[`examples.lean`](../GraphMSO/Executable/examples.lean) contains four
-build-time guards:
-
-1. a one-node Boolean-labeled tree satisfying `exists x, label(x)`;
-2. a one-node tree that does not satisfy it;
-3. the empty graph satisfying graph truth; and
-4. the empty graph not satisfying graph falsehood.
-
-The first pair exercises first-order singleton tracks and lazy projection.  The
-second pair exercises the full `checkCode` path:
+[`examples.lean`](../GraphMSO/Executable/examples.lean) contains twelve
+build-time guards.  They cover the original tree and empty-graph checks plus
+generated normalization, normalized-code sizes for `K2` and a path, greedy
+coloring, and the incidence-tree pipeline.  In particular, the original core
+guards exercise:
 
 ```text
 direct encoding -> graph-to-tree translation -> compiler -> automaton run
@@ -635,52 +750,55 @@ The expected outputs are `true` and `false`, respectively, but neither
 computation is executed by `lake build`.
 
 The guards are smoke tests, not the basis of semantic correctness.  Correctness
-comes from the refinement theorems and `checkColored_eq_true_iff`.
+comes from the refinement theorems, `checkColored_eq_true_iff`, and the public
+full-pipeline theorem `checkMSO2Exec_eq_true_iff`.
 
 ## 15. Current limitations and next steps
 
-1. **The decomposition must already be nice.**
-   The checker consumes an `InductiveNiceTreeDecomposition` with empty root
-   bag.  Arbitrary-to-nice normalization is not yet formalized.
+1. **Input decomposition validity is not checked at runtime.**
+   `checkMSO2Exec_eq_true_iff` assumes `t.IsDecompFor G` and
+   `t.HasWidth omega`.  These propositions connect the executable input to the
+   mathematical decomposition axioms, but `checkMSO2Exec` itself returns a
+   Boolean without first deciding them.  Thus the current interface is
+   certified-input correctness, not a self-validating raw-input front end.
 
-2. **The main checker needs a coloring.**
-   `checkColored` accepts a color function, and its correctness theorem needs
-   `IsBagColoring`.  It does not compute or verify that certificate at runtime.
+2. **Tree-decomposition search is not implemented.**
+   The caller must supply an ordinary valid decomposition of `G`; the program
+   then performs incidence extension, nice normalization, and coloring.
 
-3. **`checkFin` is not the fixed-width interface.**
+3. **Complete runs can be expensive.**
+   Lazy projection avoids eager global powerset enumeration, but reached state
+   sets may still grow very quickly.  Even small incidence examples can spend
+   substantial time compiling and running the translated automaton.
+
+4. **`checkFin` is not the fixed-width interface.**
    It uses a global `n + 1` coloring.  It is useful for evaluation but does not
    preserve the treewidth parameter.
 
-4. **Graph correctness is stated for sentences.**
+5. **Graph correctness is stated for sentences.**
    The final theorem requires empty sets of free first- and second-order
    variables.
 
-5. **Lazy projection can still grow quickly.**
-   It avoids enumerating an entire powerset before execution, but the reached
-   finite state sets may still grow very quickly, potentially exponentially up
-   to the source state space.  Nested quantifiers also produce nested `Finset`
-   state types, and no explicit state-growth bound is proved here.
-
-6. **The cost theorem is deliberately abstract.**
-   It does not bound actual `Finset` work, compiler construction time, or Lean
+6. **The cost theorems are deliberately abstract.**
+   They do not bound actual `Finset` work, compiler construction time, or Lean
    VM time.
-
-7. **MSO2 remains future work.**
-   The existing incidence decomposition is ordinary rather than constructor
-   nice.  Nice normalization must be inserted before the existing incidence
-   reduction can be connected to the present executable checker.
 
 ## 16. Recommended reading orders
 
 For a quick top-down understanding:
 
 1. [`examples.lean`](../GraphMSO/Executable/examples.lean)
-2. [`modelCheck.lean`](../GraphMSO/Executable/modelCheck.lean)
-3. [`encoding.lean`](../GraphMSO/Executable/encoding.lean)
-4. [`translation.lean`](../GraphMSO/Executable/translation.lean)
-5. [`compile.lean`](../GraphMSO/Executable/compile.lean)
-6. [`automaton.lean`](../GraphMSO/Executable/automaton.lean)
-7. the correctness and cost files
+2. [`incidence.lean`](../GraphMSO/Executable/incidence.lean)
+3. [`execDecomp.lean`](../GraphMSO/Decomp/execDecomp.lean)
+4. [`execNormalization.lean`](../GraphMSO/Decomp/execNormalization.lean)
+5. [`execColoring.lean`](../GraphMSO/Decomp/execColoring.lean)
+6. [`execIncidence.lean`](../GraphMSO/Decomp/execIncidence.lean)
+7. [`modelCheck.lean`](../GraphMSO/Executable/modelCheck.lean)
+8. [`encoding.lean`](../GraphMSO/Executable/encoding.lean)
+9. [`translation.lean`](../GraphMSO/Executable/translation.lean)
+10. [`compile.lean`](../GraphMSO/Executable/compile.lean)
+11. [`automaton.lean`](../GraphMSO/Executable/automaton.lean)
+12. the correctness and cost files
 
 To follow implementation dependencies bottom-up:
 
@@ -695,8 +813,14 @@ To follow implementation dependencies bottom-up:
 9. `encodingCorrect.lean`
 10. `translation.lean`
 11. `modelCheck.lean`
-12. `cost.lean`
-13. `examples.lean`
+12. `execDecomp.lean`
+13. `execNormalization.lean`
+14. `execColoring.lean`
+15. `execIncidence.lean`
+16. `incidence.lean`
+17. `cost.lean`
+18. `pipelineCost.lean`
+19. `examples.lean`
 
 Useful proof-facing prerequisites are:
 
@@ -706,3 +830,5 @@ Useful proof-facing prerequisites are:
 
 The broader project status and remaining roadmap are recorded in
 [`docs/PLAN.md`](PLAN.md).
+For a fuller account of the new normalization, incidence, and MSO2 layers, see
+[`PHASE7_EXECUTABLE_MODEL_CHECKING_EXPANDED.md`](PHASE7_EXECUTABLE_MODEL_CHECKING_EXPANDED.md).
